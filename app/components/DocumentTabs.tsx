@@ -1,20 +1,44 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { FloatingMenu } from "@/app/components/FloatingMenu";
 import { ScrollHint, useScrollHints } from "@/app/components/ScrollHint";
 import { useAppDispatch, useAppState } from "@/app/context/AppContext";
 import { ACCEPTED_FILE_TYPES } from "@/app/utils/fileTypes";
 import { PROJECT_ACCEPT } from "@/app/utils/projectFile";
 import { openInputFiles, pickAndOpenFile } from "@/app/utils/openFile";
 import { pruneTabScroll } from "@/app/utils/tabScroll";
+import { TAB_DRAG_TYPE } from "@/app/utils/tabState";
 
 export function DocumentTabs() {
-  const { tabs, activeTabId } = useAppState();
+  const { tabs, activeTabId, splitTabIds, splitSync } = useAppState();
   const dispatch = useAppDispatch();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const draggedIdRef = useRef<string | null>(null);
   /** Where a dragged tab would land: before this index (0..tabs.length). */
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [menu, setMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", close, { passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", close);
+      window.removeEventListener("resize", close);
+    };
+  }, [menu]);
   useEffect(() => {
     pruneTabScroll(tabs.map((tab) => tab.id));
   }, [tabs]);
@@ -38,6 +62,8 @@ export function DocumentTabs() {
 
   const renderTab = (tab: (typeof tabs)[0], index: number) => {
     const isActive = tab.id === activeTabId;
+    // Shown on split view's other side.
+    const isOtherSide = !isActive && !!splitTabIds?.includes(tab.id);
     // The file Ctrl+S writes to: a renamed Save as, or the .mkup being edited.
     const label = tab.projectHandle?.name ?? tab.fileName ?? "Untitled";
     const requestClose = () => dispatch({ type: "REQUEST_CLOSE_TAB", tabId: tab.id });
@@ -51,7 +77,9 @@ export function DocumentTabs() {
         className={`group flex w-[220px] shrink-0 scroll-mx-8 items-center rounded-md text-sm transition ${
           isActive
             ? "border border-border bg-surface text-text-primary shadow-sm"
-            : "border border-transparent text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+            : isOtherSide
+              ? "border border-border text-text-primary"
+              : "border border-transparent text-text-secondary hover:bg-surface-muted hover:text-text-primary"
         }`}
         style={{
           boxShadow:
@@ -66,11 +94,17 @@ export function DocumentTabs() {
         onAuxClick={(event) => {
           if (event.button === 1) requestClose();
         }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenu({ tabId: tab.id, x: event.clientX, y: event.clientY });
+        }}
         draggable
         onDragStart={(event) => {
           draggedIdRef.current = tab.id;
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData("text/plain", label);
+          // Dropped on the document area, it opens split view.
+          event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
         }}
         onDragOver={(event) => {
           if (!draggedIdRef.current) return;
@@ -98,7 +132,9 @@ export function DocumentTabs() {
         <button
           type="button"
           className="min-w-0 flex-1 truncate px-3 py-1.5 text-left"
-          title={tab.dirty ? `${label} (unsaved changes)` : label}
+          title={`${tab.dirty ? `${label} (unsaved changes)` : label}${
+            tabs.length > 1 ? " · right-click or drag onto the page to view side by side" : ""
+          }`}
           onClick={() => dispatch({ type: "SWITCH_TAB", tabId: tab.id })}
         >
           {label}
@@ -135,6 +171,36 @@ export function DocumentTabs() {
     );
   };
 
+  const renderMenu = ({ tabId, x, y }: { tabId: string; x: number; y: number }) => {
+    const run = (action: Parameters<typeof dispatch>[0]) => () => {
+      dispatch(action);
+      setMenu(null);
+    };
+    const items = [
+      tabs.length > 1 &&
+        splitTabIds?.[0] !== tabId && { label: "Open on the left", run: run({ type: "OPEN_SPLIT", tabId, side: "left" }) },
+      tabs.length > 1 &&
+        splitTabIds?.[1] !== tabId && { label: "Open on the right", run: run({ type: "OPEN_SPLIT", tabId, side: "right" }) },
+      splitTabIds && { label: "Close split view", run: run({ type: "CLOSE_SPLIT" }) },
+      { label: "Close tab", run: run({ type: "REQUEST_CLOSE_TAB", tabId }) },
+    ].filter((item) => !!item);
+    return (
+      <FloatingMenu x={x + 4} y={y + 4} menuRef={menuRef}>
+        {items.map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            role="menuitem"
+            className="flex w-full items-center rounded-md px-3 py-1.5 text-left text-sm text-text-primary hover:bg-surface-muted"
+            onClick={item.run}
+          >
+            {item.label}
+          </button>
+        ))}
+      </FloatingMenu>
+    );
+  };
+
   return (
     <div className="flex items-center gap-1 border-b border-border bg-surface px-2">
       <div className="relative min-w-0">
@@ -168,6 +234,37 @@ export function DocumentTabs() {
         className="hidden"
         onChange={(event) => void openInputFiles(event.target, dispatch)}
       />
+      {splitTabIds && (
+        <div className="ml-auto flex shrink-0 items-center gap-1 py-1.5">
+          <button
+            type="button"
+            aria-pressed={splitSync}
+            title="Scroll and zoom both sides together"
+            onClick={() => dispatch({ type: "SET_SPLIT_SYNC", sync: !splitSync })}
+            className={`flex h-7 items-center gap-1.5 rounded-md border bg-surface px-2.5 text-xs transition hover:bg-surface-muted ${
+              splitSync ? "border-accent text-accent" : "border-border text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M2 5h10.5M10 2.5 12.5 5 10 7.5M14 11H3.5M6 8.5 3.5 11 6 13.5" />
+            </svg>
+            Sync
+          </button>
+          <button
+            type="button"
+            title="Close split view"
+            onClick={() => dispatch({ type: "CLOSE_SPLIT" })}
+            className="flex h-7 items-center gap-1.5 rounded-md border border-border bg-surface px-2.5 text-xs text-text-secondary transition hover:bg-surface-muted hover:text-text-primary"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <path d="M8 2.5v11" strokeDasharray="2 1.5" />
+            </svg>
+            Unsplit
+          </button>
+        </div>
+      )}
+      {menu && renderMenu(menu)}
     </div>
   );
 }

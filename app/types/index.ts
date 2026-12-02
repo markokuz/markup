@@ -266,6 +266,10 @@ export interface TabsState {
   shapeMode: ShapeMode;
   eraseMode: EraseMode;
   settings: AppSettings;
+  /** Split view: the tabs shown left and right; the active tab is always one of them. */
+  splitTabIds: [string, string] | null;
+  /** Split view's two sides zoom and scroll together. */
+  splitSync: boolean;
 }
 
 /** Merged view of the active tab plus global settings (returned by useAppState). */
@@ -293,6 +297,10 @@ export type AppState = Omit<DocumentTab, "id"> & {
   shapeMode: ShapeMode;
   eraseMode: EraseMode;
   settings: AppSettings;
+  splitTabIds: [string, string] | null;
+  splitSync: boolean;
+  /** This view's side has focus: the toolbar, keys and Markups panel act on it. Always true unsplit. */
+  paneFocused: boolean;
 };
 
 export type AppAction =
@@ -330,6 +338,11 @@ export type AppAction =
       toolColors?: Partial<Record<ColorTool, string>>;
     }
   | { type: "SWITCH_TAB"; tabId: string }
+  /** Runs `action` on `tabId` as if it were the active tab (split view's unfocused side). */
+  | { type: "FOR_TAB"; tabId: string; action: AppAction }
+  | { type: "OPEN_SPLIT"; tabId: string; side: "left" | "right" }
+  | { type: "CLOSE_SPLIT" }
+  | { type: "SET_SPLIT_SYNC"; sync: boolean }
   | { type: "SET_TAB_TOOL_COLOR"; tool: ColorTool; color: string }
   | { type: "MOVE_TAB"; tabId: string; toIndex: number }
   | { type: "CLOSE_TAB"; tabId: string }
@@ -464,4 +477,6 @@ export const initialTabsState: TabsState = {
   shapeMode: "ellipse",
   eraseMode: "rect",
   settings: DEFAULT_SETTINGS,
+  splitTabIds: null,
+  splitSync: false,
 };

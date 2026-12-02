@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Point2D } from "@/app/types";
-import { ANNOTATION_ROOT_ID } from "@/app/utils/viewerBridge";
+import { annotationRootId } from "@/app/utils/viewerBridge";
+import { useAppState } from "@/app/context/AppContext";
 
 const LOUPE_SIZE = 128;
 const MAGNIFICATION = 3;
@@ -27,6 +28,7 @@ export function MagnifierLoupe({
   viewportWidth,
   viewportHeight,
 }: MagnifierLoupeProps) {
+  const { activeTabId } = useAppState();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -114,7 +116,7 @@ export function MagnifierLoupe({
         style={{ position: "absolute", inset: 0 }}
         aria-hidden
       >
-        <use href={`#${ANNOTATION_ROOT_ID}`} />
+        <use href={`#${annotationRootId(activeTabId)}`} />
       </svg>
       {/* Crosshair marking the exact cursor point, above the markups. */}
       <svg

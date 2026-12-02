@@ -1,7 +1,7 @@
 import type { Point2D } from "@/app/types";
 
-/** id of the <g> holding the rendered markups, mirrored live inside the loupe. */
-export const ANNOTATION_ROOT_ID = "markup-annotation-root";
+/** id of the <g> holding a tab's rendered markups, mirrored live inside the loupe (one per split-view side). */
+export const annotationRootId = (tabId: string | null) => `markup-annotation-root-${tabId}`;
 
 /**
  * Live info from the mounted document viewer for app-level shortcuts (paste).

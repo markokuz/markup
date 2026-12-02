@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useReducer,
@@ -482,6 +483,35 @@ function tabsReducer(state: TabsState, action: AppAction): TabsState {
     case "SWITCH_TAB":
       if (!state.tabs.some((tab) => tab.id === action.tabId)) return state;
       return { ...state, activeTabId: action.tabId };
+    case "OPEN_SPLIT": {
+      const index = state.tabs.findIndex((tab) => tab.id === action.tabId);
+      if (index === -1 || !state.activeTabId) return state;
+      const side = action.side === "left" ? 0 : 1;
+      const pair = state.splitTabIds ? [...state.splitTabIds] : [state.activeTabId, state.activeTabId];
+      const replaced = pair[side];
+      pair[side] = action.tabId;
+      // The tab was on the other side already: the two swap, or a neighbour fills in.
+      if (pair[1 - side] === action.tabId) {
+        pair[1 - side] =
+          replaced !== action.tabId ? replaced : (state.tabs[index + 1] ?? state.tabs[index - 1])?.id;
+      }
+      if (!pair[1 - side]) return state;
+      const tabIds = pair as [string, string];
+      // Matching zoom right away, as turning sync on does.
+      const zoom = state.tabs.find((tab) => tab.id === action.tabId)!.zoom;
+      const synced = state.splitSync
+        ? updateTabById(state, tabIds[1 - side], (tab) => ({ ...tab, zoom }))
+        : state;
+      return { ...synced, splitTabIds: tabIds, activeTabId: action.tabId };
+    }
+    case "CLOSE_SPLIT":
+      return { ...state, splitTabIds: null };
+    case "SET_SPLIT_SYNC": {
+      const partner = state.splitTabIds?.find((id) => id !== state.activeTabId);
+      const zoom = getActiveTab(state)?.zoom;
+      const next = { ...state, splitSync: action.sync };
+      return action.sync && partner && zoom ? updateTabById(next, partner, (tab) => ({ ...tab, zoom })) : next;
+    }
     case "CLOSE_TAB": {
       const index = state.tabs.findIndex((tab) => tab.id === action.tabId);
       if (index === -1) return state;
@@ -521,8 +551,11 @@ function tabsReducer(state: TabsState, action: AppAction): TabsState {
       }));
     case "SET_CONFIRM_CLOSE_UNSAVED":
       return { ...state, confirmCloseUnsaved: action.enabled };
-    case "SET_ZOOM":
-      return updateActiveTab(state, (tab) => ({ ...tab, zoom: action.zoom }));
+    case "SET_ZOOM": {
+      const next = updateActiveTab(state, (tab) => ({ ...tab, zoom: action.zoom }));
+      const partner = state.splitSync ? state.splitTabIds?.find((id) => id !== state.activeTabId) : undefined;
+      return partner ? updateTabById(next, partner, (tab) => ({ ...tab, zoom: action.zoom })) : next;
+    }
     case "SET_ROTATION":
       return updateActiveTab(state, (tab) => ({
         ...tab,
@@ -964,8 +997,55 @@ function deleteAnnotations(tab: DocumentTab, ids: string[]): DocumentTab {
   };
 }
 
+/** Runs a split-view side's action on its own tab, which may not be the active one. */
+function routedReducer(state: TabsState, action: AppAction): TabsState {
+  if (action.type !== "FOR_TAB") return tabsReducer(state, action);
+  if (action.tabId === state.activeTabId) return tabsReducer(state, action.action);
+  if (!state.tabs.some((tab) => tab.id === action.tabId)) return state;
+  const next = tabsReducer({ ...state, activeTabId: action.tabId }, action.action);
+  return next.activeTabId === action.tabId ? { ...next, activeTabId: state.activeTabId } : next;
+}
+
+/** Keeps split view's rules: two open tabs, one of them active. */
+function keepSplit(prev: TabsState, next: TabsState): TabsState {
+  const split = next.splitTabIds;
+  if (!split) return next;
+  const open = split.filter((id) => next.tabs.some((tab) => tab.id === id));
+  // A side's tab closed: the other side fills the view.
+  if (open.length < 2) return { ...next, splitTabIds: null, activeTabId: open[0] ?? next.activeTabId };
+  let result = next;
+  // A tab opened or picked from the tab bar takes the focused side's place.
+  if (next.activeTabId && !split.includes(next.activeTabId)) {
+    const focused = split.indexOf(prev.activeTabId ?? "");
+    const tabIds = [...split] as [string, string];
+    tabIds[focused === -1 ? 1 : focused] = next.activeTabId;
+    result = { ...next, splitTabIds: tabIds };
+  }
+  // A PDF still waiting for its "which pages" question stays blank, and the question is only
+  // asked for the focused tab: give it focus.
+  const waiting = (id: string | null) => {
+    const tab = result.tabs.find((t) => t.id === id);
+    return tab?.fileType === "pdf" && tab.sheets === null && tab.pageCount > 1;
+  };
+  const unanswered = result.splitTabIds?.find((id) => id !== result.activeTabId);
+  if (unanswered && waiting(unanswered) && !waiting(result.activeTabId)) {
+    result = { ...result, activeTabId: unanswered };
+  }
+  // The side losing focus drops a half-drawn line or shape, so typing or Enter can't act on both.
+  const blurred = prev.activeTabId;
+  if (blurred && blurred !== result.activeTabId && result.splitTabIds?.includes(blurred)) {
+    result = updateTabById(result, blurred, (tab) => ({
+      ...finishDrawingShape(tab),
+      pendingPoint: null,
+      pendingMarquee: null,
+    }));
+  }
+  return result;
+}
+
 export function appReducer(state: TabsState, action: AppAction): TabsState {
-  let next = clearStaleRedo(state, tabsReducer(state, action), action);
+  const inner = action.type === "FOR_TAB" ? action.action : action;
+  let next = clearStaleRedo(state, keepSplit(state, routedReducer(state, action)), inner);
   // Erase only works on PDFs: landing on an image tab with it in hand falls back to Select.
   if (next.tool === "erase" && next.tabs.find((tab) => tab.id === next.activeTabId)?.fileType !== "pdf") {
     next = { ...next, tool: "select" };
@@ -973,9 +1053,9 @@ export function appReducer(state: TabsState, action: AppAction): TabsState {
   // Migrating an old project's coordinates, reading the PDF's page list and answering the
   // import question aren't user edits.
   if (
-    action.type === "FIX_LEGACY_ROTATION" ||
-    action.type === "SET_PAGE_INFO" ||
-    (action.type === "SET_SHEETS" && action.initial)
+    inner.type === "FIX_LEGACY_ROTATION" ||
+    inner.type === "SET_PAGE_INFO" ||
+    (inner.type === "SET_SHEETS" && inner.initial)
   ) {
     return next;
   }
@@ -1027,11 +1107,35 @@ function mergeActiveTabView(state: TabsState): AppState {
     shapeMode: state.shapeMode,
     eraseMode: state.eraseMode,
     settings: state.settings,
+    splitTabIds: state.splitTabIds,
+    splitSync: state.splitSync,
+    paneFocused: true,
   };
 }
 
 const AppStateContext = createContext<AppState | null>(null);
 const AppDispatchContext = createContext<Dispatch<AppAction> | null>(null);
+const TabsStateContext = createContext<TabsState | null>(null);
+
+/** One side of split view: everything inside reads and edits `tabId` as if it were the active tab. */
+export function TabPane({ tabId, children }: { tabId: string; children: ReactNode }) {
+  const tabsState = useContext(TabsStateContext)!;
+  const dispatch = useAppDispatch();
+  const paneDispatch = useCallback(
+    (action: AppAction) => dispatch({ type: "FOR_TAB", tabId, action }),
+    [dispatch, tabId],
+  );
+  const paneState = {
+    ...mergeActiveTabView({ ...tabsState, activeTabId: tabId }),
+    // The real active tab, so a side knows whether it has focus.
+    paneFocused: tabsState.activeTabId === tabId,
+  };
+  return (
+    <AppStateContext.Provider value={paneState}>
+      <AppDispatchContext.Provider value={paneDispatch}>{children}</AppDispatchContext.Provider>
+    </AppStateContext.Provider>
+  );
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [tabsState, dispatch] = useReducer(appReducer, initialTabsState, initTabsState);
@@ -1080,11 +1184,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [hasUnsavedTabs, tabsState.confirmCloseUnsaved]);
 
   return (
-    <AppStateContext.Provider value={appState}>
-      <AppDispatchContext.Provider value={dispatch}>
-        {children}
-      </AppDispatchContext.Provider>
-    </AppStateContext.Provider>
+    <TabsStateContext.Provider value={tabsState}>
+      <AppStateContext.Provider value={appState}>
+        <AppDispatchContext.Provider value={dispatch}>
+          {children}
+        </AppDispatchContext.Provider>
+      </AppStateContext.Provider>
+    </TabsStateContext.Provider>
   );
 }
 

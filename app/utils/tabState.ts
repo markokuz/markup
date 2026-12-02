@@ -1,5 +1,8 @@
 import type { AppState, DocumentTab, TabsState } from "@/app/types";
 
+/** Drag data type for a tab dragged from the tab bar (holds the tab id). */
+export const TAB_DRAG_TYPE = "application/x-markup-tab";
+
 export function createDocumentTab(
   file: {
     bytes: Uint8Array;

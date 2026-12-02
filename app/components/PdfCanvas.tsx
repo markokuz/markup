@@ -13,6 +13,7 @@ import { getTabScroll, saveTabScroll, tabScrollKey } from "@/app/utils/tabScroll
 import { viewportZoom } from "@/app/utils/documentViewport";
 import { isLeftoverFocus } from "@/app/utils/keyboardFocus";
 import { takePendingReveal, viewerBridge } from "@/app/utils/viewerBridge";
+import { registerSyncedPane, syncPanes } from "@/app/utils/splitSync";
 import { pendingZoomAnchor, previewOrigin, scrollAfterZoom } from "@/app/utils/zoomAnchor";
 import { clampZoom, fitZoom, openingImageZoom } from "@/app/utils/zoomLevels";
 import { ACCEPTED_FILE_TYPES } from "@/app/utils/fileTypes";
@@ -46,7 +47,11 @@ export function PdfViewer() {
     autoOrientPending,
     autoOrientPortrait,
     legacyRotationFixPending,
+    paneFocused,
+    splitTabIds,
+    splitSync,
   } = useAppState();
+  const synced = splitSync && splitTabIds !== null;
   const dispatch = useAppDispatch();
   const {
     canvasRef,
@@ -77,10 +82,14 @@ export function PdfViewer() {
   const [cursor, setCursorState] = useState<Point2D | null>(null);
   const [containerSize, setContainerSize] = useState({ w: 0, h: 0 });
 
-  const setCursor = useCallback((next: Point2D | null) => {
-    viewerBridge.cursor = next;
-    setCursorState(next);
-  }, []);
+  const setCursor = useCallback(
+    (next: Point2D | null) => {
+      // Paste goes to the focused side, so only its pointer counts.
+      if (paneFocused) viewerBridge.cursor = next;
+      setCursorState(next);
+    },
+    [paneFocused],
+  );
 
   useEffect(() => {
     dispatch({ type: "SET_DOCUMENT_VIEWPORT", viewport });
@@ -235,10 +244,20 @@ export function PdfViewer() {
     const newZoom = zoom;
     if (oldZoom === newZoom) return;
 
-    const anchor = pendingZoomAnchor.current ?? "center";
-    pendingZoomAnchor.current = null;
-
     const rect = scrollEl.getBoundingClientRect();
+    // In split view a synced zoom reaches both sides: the wheel's point belongs to the side
+    // it was over, and the other side zooms about its middle.
+    const pending = pendingZoomAnchor.current;
+    const mine =
+      pending === "center" ||
+      (pending !== null &&
+        pending.clientX >= rect.left &&
+        pending.clientX <= rect.right &&
+        pending.clientY >= rect.top &&
+        pending.clientY <= rect.bottom);
+    const anchor = mine ? pending : "center";
+    if (mine) pendingZoomAnchor.current = null;
+
     const offsetX =
       anchor === "center" ? rect.width / 2 : anchor.clientX - rect.left;
     const offsetY =
@@ -266,8 +285,10 @@ export function PdfViewer() {
   }, [zoom, clearPreviewTransform]);
 
   // Comes before the effect below, which uses revealDocPoint on a sheet's first render.
+  // In split view only the focused side answers app shortcuts and the Markups panel.
   useLayoutEffect(() => {
-    viewerBridge.getFitZoom = (mode) => {
+    if (!paneFocused) return;
+    const getFitZoom: typeof viewerBridge.getFitZoom = (mode) => {
       const scrollEl = scrollRef.current;
       if (!scrollEl || !viewport) return null;
       // Offset sizes: a fitted page drops the scrollbars the page has now.
@@ -281,7 +302,7 @@ export function PdfViewer() {
         },
       );
     };
-    viewerBridge.revealDocPoint = (point) => {
+    const revealDocPoint: typeof viewerBridge.revealDocPoint = (point) => {
       const scrollEl = scrollRef.current;
       const overlay = overlayRef.current;
       if (!scrollEl || !overlay || !viewport) return;
@@ -298,11 +319,14 @@ export function PdfViewer() {
       if (inView) return;
       scrollEl.scrollBy(x - scrollEl.clientWidth / 2, y - scrollEl.clientHeight / 2);
     };
+    viewerBridge.getFitZoom = getFitZoom;
+    viewerBridge.revealDocPoint = revealDocPoint;
     return () => {
-      viewerBridge.getFitZoom = null;
-      viewerBridge.revealDocPoint = null;
+      // The other side may have taken over already.
+      if (viewerBridge.getFitZoom === getFitZoom) viewerBridge.getFitZoom = null;
+      if (viewerBridge.revealDocPoint === revealDocPoint) viewerBridge.revealDocPoint = null;
     };
-  }, [viewport]);
+  }, [paneFocused, viewport]);
 
   // On first render for this tab, return to where the user left it, or center
   // the document instead of letting the browser pin the view to a corner.
@@ -348,23 +372,59 @@ export function PdfViewer() {
   }, [scrollKey, fileBytes]);
 
   // Let app-level shortcuts (paste) find the visible centre of the page.
-  useEffect(() => {
-    viewerBridge.getVisibleCenter = () => {
-      const scrollEl = scrollRef.current;
-      const overlay = overlayRef.current;
-      if (!scrollEl || !overlay) return null;
-      const scrollRect = scrollEl.getBoundingClientRect();
-      const overlayRect = overlay.getBoundingClientRect();
-      return {
-        x: scrollRect.left + scrollRect.width / 2 - overlayRect.left,
-        y: scrollRect.top + scrollRect.height / 2 - overlayRect.top,
-      };
+  const getVisibleCenter = useCallback(() => {
+    const scrollEl = scrollRef.current;
+    const overlay = overlayRef.current;
+    if (!scrollEl || !overlay) return null;
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const overlayRect = overlay.getBoundingClientRect();
+    return {
+      x: scrollRect.left + scrollRect.width / 2 - overlayRect.left,
+      y: scrollRect.top + scrollRect.height / 2 - overlayRect.top,
     };
+  }, []);
+
+  useEffect(() => {
+    if (!paneFocused) return;
+    viewerBridge.getVisibleCenter = getVisibleCenter;
     return () => {
+      if (viewerBridge.getVisibleCenter !== getVisibleCenter) return;
       viewerBridge.getVisibleCenter = null;
       viewerBridge.cursor = null;
     };
-  }, []);
+  }, [getVisibleCenter, paneFocused]);
+
+  // Split view with sync on: both sides show the same spot, as a fraction of each page.
+  useEffect(() => {
+    if (!synced || !activeTabId || !fileBytes) return;
+    return registerSyncedPane(activeTabId, {
+      getCentre: () => {
+        const centre = getVisibleCenter();
+        const width = overlayRef.current?.offsetWidth;
+        const height = overlayRef.current?.offsetHeight;
+        return centre && width && height ? { x: centre.x / width, y: centre.y / height } : null;
+      },
+      setCentre: (target) => {
+        const centre = getVisibleCenter();
+        const overlay = overlayRef.current;
+        if (!centre || !overlay) return;
+        scrollRef.current?.scrollBy(
+          target.x * overlay.offsetWidth - centre.x,
+          target.y * overlay.offsetHeight - centre.y,
+        );
+      },
+    });
+  }, [activeTabId, fileBytes, getVisibleCenter, synced]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!synced || !activeTabId || !el) return;
+    // A zoom changes the page size; the side that wasn't zoomed about this spot catches up.
+    syncPanes(activeTabId);
+    const onScroll = () => syncPanes(activeTabId);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [activeTabId, synced, viewport]);
 
   useEffect(() => {
     prevZoomRef.current = zoom;

@@ -76,7 +76,7 @@ import { PreviewDimensionLine } from "@/app/components/InlineDimensionLine";
 import { convertUnits, formatDistance } from "@/app/utils/units";
 import { docDistance } from "@/app/utils/coordinates";
 import type { DocumentViewport } from "@/app/utils/documentViewport";
-import { ANNOTATION_ROOT_ID } from "@/app/utils/viewerBridge";
+import { annotationRootId } from "@/app/utils/viewerBridge";
 import { buildPaste, copySelection, duplicateSelection, hasClipboardContent } from "@/app/utils/clipboard";
 import { buildMarkupRows } from "@/app/utils/markupList";
 import { showSaveStatus } from "@/app/utils/saveStatus";
@@ -536,7 +536,8 @@ export function AnnotationLayer({
 
   // Erase polygon: Enter erases it, Esc drops it.
   useEffect(() => {
-    if (!erasePolyPoints) return;
+    // Split view: only the focused side's polygon answers Enter.
+    if (!erasePolyPoints || !state.paneFocused) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setErasePoly(null);
@@ -550,7 +551,7 @@ export function AnnotationLayer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [eraseArea, erasePolyPoints]);
+  }, [eraseArea, erasePolyPoints, state.paneFocused]);
 
   /** Add a finished Line-tool line (second click or a typed length). */
   const placeLine = useCallback(
@@ -593,7 +594,7 @@ export function AnnotationLayer({
 
   // After a line's first click, typing a length and pressing Enter places it at that length.
   useEffect(() => {
-    if (tool !== "measure" || !state.pendingPoint) return;
+    if (tool !== "measure" || !state.pendingPoint || !state.paneFocused) return;
     const start = state.pendingPoint;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -629,7 +630,7 @@ export function AnnotationLayer({
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [placeLine, previewEnd, state.pendingPoint, state.scale, tool, typedLength, typedLineEnd]);
+  }, [placeLine, previewEnd, state.paneFocused, state.pendingPoint, state.scale, tool, typedLength, typedLineEnd]);
 
   /** Rub out drawings at these screen points (one undo step per eraser drag). */
   const eraseAlong = useCallback(
@@ -2516,7 +2517,7 @@ export function AnnotationLayer({
         setSelectCursor(null);
       }}
     >
-      <g id={ANNOTATION_ROOT_ID}>
+      <g id={annotationRootId(state.activeTabId)}>
         {/* Snapshots sit under every other markup, like the drawing they came from. */}
         {state.shapes.filter((s) => s.kind === "image").map(renderShape)}
         {state.shapes.filter((s) => s.kind !== "image" && !selectedSet.has(s.id)).map(renderShape)}

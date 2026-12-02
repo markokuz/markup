@@ -7,7 +7,7 @@ import { AppProvider, useAppDispatch, useAppState } from "@/app/context/AppConte
 import { DocumentTabs } from "@/app/components/DocumentTabs";
 import { CalibrateDialog } from "@/app/components/CalibrateDialog";
 import { ImportPagesDialog } from "@/app/components/ImportPagesDialog";
-import { PdfViewer } from "@/app/components/PdfCanvas";
+import { ViewerArea } from "@/app/components/SplitView";
 import { SideToolbar } from "@/app/components/SideToolbar";
 import { StatusBar, Toolbar } from "@/app/components/Toolbar";
 import { ToolOptionsBar } from "@/app/components/ToolOptionsBar";
@@ -336,8 +336,7 @@ function MarkupShell() {
       <ToolOptionsBar />
       <div className="flex min-h-0 flex-1">
         <SideToolbar />
-        {/* A fresh viewer per sheet: nothing about one page's view carries over to the next. */}
-        <PdfViewer key={state.activeTabId ? `${state.activeTabId}:${state.page}` : "empty"} />
+        <ViewerArea />
         <MarkupsPanel />
       </div>
       <StatusBar />

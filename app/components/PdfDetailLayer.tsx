@@ -131,12 +131,19 @@ export function PdfDetailLayer({
 
     render();
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
+    // The view's own size, not the window's: split view's divider resizes it too.
+    let observed = false;
+    const resizeObserver = new ResizeObserver(() => {
+      // The first call only reports the starting size, already rendered above.
+      if (observed) onScroll();
+      observed = true;
+    });
+    resizeObserver.observe(scrollEl);
     return () => {
       controller?.abort();
       if (timer) clearTimeout(timer);
       scrollEl.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      resizeObserver.disconnect();
     };
   }, [bytes, page, zoom, rotation, viewportWidth, viewportHeight, baseSharp, scrollRef]);
 
